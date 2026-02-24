@@ -46,6 +46,10 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
     private var lastUpdateTime: TimeInterval = 0
     /// 球是否处于「握持」状态：Reset 后为 true，球不动；加速度超阈值抛出后为 false
     private var ballIsHeld = true
+    /// true = 握持时球跟随相机前方 spawn；false = 抓取后球跟随设备保持相对位置
+    private var ballHeldFollowsSpawn = true
+    /// 抓取后球在相机局部空间中的偏移（相机右=X 上=Y 前=Z），每帧用当前相机姿态变换到世界坐标
+    private var caughtBallOffsetInCameraSpace: SIMD3<Float>?
 
     /// 模块 4：Core Motion 检测「扔」动作
     private let motionManager = CMMotionManager()
@@ -506,6 +510,8 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         case .reset:
             ballVelocity = SIMD3<Float>(0, 0, 0)
             ballIsHeld = true
+            ballHeldFollowsSpawn = true
+            caughtBallOffsetInCameraSpace = nil
         case .throwXPos:  ballVelocity = SIMD3<Float>(speed, 0, 0); ballIsHeld = false
         case .throwXNeg:  ballVelocity = SIMD3<Float>(-speed, 0, 0); ballIsHeld = false
         case .throwYPos:  ballVelocity = SIMD3<Float>(0, speed, 0); ballIsHeld = false
@@ -583,6 +589,25 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         ballVelocity = vel
     }
 
+    /// 抓取判定：设备到球距离小于此值且在视野内则视为抓取（米）
+    private static let ballCatchDistance: Float = 0.35
+
+    /// 球的世界坐标是否在相机视野内；抓取要求：球心在屏幕中央 50% 区域内，且在相机前方
+    private func isBallInFOV(ballWorldPos: SIMD3<Float>, frame: ARFrame) -> Bool {
+        let proj = arView.projectPoint(SCNVector3(ballWorldPos.x, ballWorldPos.y, ballWorldPos.z))
+        let b = arView.bounds
+        guard proj.z > 0, proj.z < 1 else { return false }
+        let px = CGFloat(proj.x), py = CGFloat(proj.y)
+        let margin: CGFloat = 0.25
+        guard px >= b.width * margin, px <= b.width * (1 - margin),
+              py >= b.height * margin, py <= b.height * (1 - margin) else { return false }
+        let cam = frame.camera.transform
+        let camPos = SIMD3<Float>(cam.columns.3.x, cam.columns.3.y, cam.columns.3.z)
+        let forward = -SIMD3<Float>(cam.columns.2.x, cam.columns.2.y, cam.columns.2.z)
+        let toBall = ballWorldPos - camPos
+        return simd_dot(simd_normalize(forward), simd_normalize(toBall)) > 0.3
+    }
+
     /// 相机正前方放球位置（世界坐标）
     private func ballSpawnPosition(frame: ARFrame) -> SIMD3<Float>? {
         let cam = frame.camera.transform
@@ -618,7 +643,7 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                 let worldAccel = deviceAccelerationToWorld(deviceAccel: ua, cameraTransform: camTransform)
                 let mag = simd_length(worldAccel)
                 let threshold = Float(Self.accelerationThrowThreshold)
-                if ballIsHeld, let ball = ballNode, mag >= threshold {
+                if ballIsHeld, ballNode != nil, mag >= threshold {
                     // 加速度绝对值超过阈值时，抛出方向为摄像头朝向（世界系）
                     let forward = -SIMD3<Float>(camTransform.columns.2.x, camTransform.columns.2.y, camTransform.columns.2.z)
                     let len = simd_length(forward)
@@ -630,12 +655,25 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                     }
                     ballVelocity = Self.throwSpeedFromAccel * dir
                     ballIsHeld = false
+                    caughtBallOffsetInCameraSpace = nil
                 }
             }
 
-            if ballIsHeld, let ball = ballNode, let spawn = ballSpawnPosition(frame: frame) {
-                ball.simdPosition = spawn
-                axesNode?.simdPosition = spawn
+            if ballIsHeld, let ball = ballNode {
+                if ballHeldFollowsSpawn, let spawn = ballSpawnPosition(frame: frame) {
+                    ball.simdPosition = spawn
+                    axesNode?.simdPosition = spawn
+                } else if let offset = caughtBallOffsetInCameraSpace {
+                    // 抓取状态：球跟随设备，保持与设备的相对位置和距离
+                    let cam = frame.camera.transform
+                    let camPos = SIMD3<Float>(cam.columns.3.x, cam.columns.3.y, cam.columns.3.z)
+                    let right = SIMD3<Float>(cam.columns.0.x, cam.columns.0.y, cam.columns.0.z)
+                    let up = SIMD3<Float>(cam.columns.1.x, cam.columns.1.y, cam.columns.1.z)
+                    let forward = -SIMD3<Float>(cam.columns.2.x, cam.columns.2.y, cam.columns.2.z)
+                    let worldOffset = offset.x * right + offset.y * up + offset.z * forward
+                    ball.simdPosition = camPos + worldOffset
+                    axesNode?.simdPosition = ball.simdPosition
+                }
             }
 
             let reading = performRaycasts(frame: frame)
@@ -662,6 +700,24 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
             }
             if !ballIsHeld {
                 stepBallPhysics(reading: reading, time: time)
+                // 抓取判定：球在设备 0.35m 内且在视野内则固定不动，直到下次加速度 > 1 再脱手
+                if let ball = ballNode {
+                    let camPos = SIMD3<Float>(frame.camera.transform.columns.3.x, frame.camera.transform.columns.3.y, frame.camera.transform.columns.3.z)
+                    let dist = simd_length(ball.simdPosition - camPos)
+                    if dist < Self.ballCatchDistance, isBallInFOV(ballWorldPos: ball.simdPosition, frame: frame) {
+                        ballIsHeld = true
+                        ballHeldFollowsSpawn = false
+                        ballVelocity = SIMD3<Float>(0, 0, 0)
+                        // 记录球在相机局部空间中的偏移，之后每帧用当前姿态变换，球随设备移动
+                        let cam = frame.camera.transform
+                        let toBall = ball.simdPosition - camPos
+                        let right = SIMD3<Float>(cam.columns.0.x, cam.columns.0.y, cam.columns.0.z)
+                        let up = SIMD3<Float>(cam.columns.1.x, cam.columns.1.y, cam.columns.1.z)
+                        let forward = -SIMD3<Float>(cam.columns.2.x, cam.columns.2.y, cam.columns.2.z)
+                        caughtBallOffsetInCameraSpace = SIMD3<Float>(simd_dot(right, toBall), simd_dot(up, toBall), simd_dot(forward, toBall))
+                        axesNode?.simdPosition = ball.simdPosition
+                    }
+                }
             }
             updateCrosshairs(reading: reading)
             updateDistanceLabel(reading: reading, ballWorldPos: ballNode?.simdPosition)

@@ -41,29 +41,47 @@ struct AROverlayView: View {
     @ObservedObject var arState: ARControllerState
 
     var body: some View {
-        VStack {
-            // Top: XYZ legend 右上角
-            HStack(alignment: .top) {
+        ZStack {
+            // 抓取区域：屏幕中央 50%，红色虚线框
+            GeometryReader { geo in
+                Rectangle()
+                    .stroke(Color.red, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    .frame(width: geo.size.width * 0.5, height: geo.size.height * 0.5)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .allowsHitTesting(false)
+            VStack {
+            // Top: XYZ legend + 弹性系数选项 右上角
+            HStack(alignment: .top, spacing: 12) {
                 Spacer()
+                // 弹性系数选项（右侧）
+                VStack(alignment: .trailing, spacing: 6) {
+                    Text("弹性系数")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.9))
+                    HStack(spacing: 6) {
+                        ForEach([0.7, 0.75, 0.8, 0.85], id: \.self) { value in
+                            Button(action: { arState.ballRestitution = value }) {
+                                Text(String(format: "%.2f", value))
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundColor(arState.ballRestitution == value ? .black : .white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(arState.ballRestitution == value ? Color.white : Color.white.opacity(0.3))
+                                    .cornerRadius(6)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(8)
+                .background(Color.black.opacity(0.5))
+                .cornerRadius(8)
                 XYZCoordinateLegend()
                     .padding(12)
             }
             .frame(maxWidth: .infinity)
             Spacer()
-            // 弹性系数滑动杆
-            VStack(alignment: .leading, spacing: 6) {
-                Text("弹性系数: \(arState.ballRestitution, specifier: "%.2f")")
-                    .font(.caption)
-                    .foregroundColor(.white)
-                Slider(value: $arState.ballRestitution, in: 0...1, step: 0.05)
-                    .tint(.white)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
-            .background(Color.black.opacity(0.5))
-            .cornerRadius(10)
-            .padding(.horizontal, 20)
-            .padding(.bottom, 8)
             // Bottom: Reset only — ball appears in front and stays until you throw (accel > threshold)
             VStack(spacing: 12) {
                 Button(action: { arState.throwCommand = .reset }) {
@@ -85,6 +103,7 @@ struct AROverlayView: View {
             .cornerRadius(12)
             .padding(.horizontal, 20)
             .padding(.bottom, 32)
+            }
         }
         .allowsHitTesting(true)
     }
