@@ -12,9 +12,13 @@ enum ThrowCommand {
     case throwZNeg
 }
 
-/// Shared state: SwiftUI sets throwCommand, AR view controller reads and applies then clears.
+/// Shared state: SwiftUI sets throwCommand, AR view controller reads and applies then clears; AR VC writes accelerationDisplay for overlay.
 final class ARControllerState: ObservableObject {
     @Published var throwCommand: ThrowCommand?
+    /// Module 4: Current acceleration (x, y, z, magnitude) for on-screen display.
+    @Published var accelerationDisplay: String = "Accel: —"
+    /// Ball restitution (bounciness), 0...1. Used by AR camera VC in physics.
+    @Published var ballRestitution: Double = 0.75
 }
 
 struct ContentView: View {
@@ -40,15 +44,22 @@ struct AROverlayView: View {
 
     var body: some View {
         VStack {
-            // Top: distance area stays clear; XYZ legend in top-right
-            HStack {
+            // Top: acceleration display (Module 4) + XYZ legend
+            HStack(alignment: .top) {
+                Text(arState.accelerationDisplay)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(.white)
+                    .padding(8)
+                    .background(Color.black.opacity(0.5))
+                    .cornerRadius(8)
+                    .padding(12)
                 Spacer()
                 XYZCoordinateLegend()
                     .padding(12)
             }
             .frame(maxWidth: .infinity)
             Spacer()
-            // Bottom: Reset + throw buttons
+            // Bottom: Reset only — ball appears in front and stays until you throw (accel > threshold)
             VStack(spacing: 12) {
                 Button(action: { arState.throwCommand = .reset }) {
                     Label("Reset", systemImage: "arrow.counterclockwise")
@@ -60,21 +71,9 @@ struct AROverlayView: View {
                         .cornerRadius(10)
                 }
                 .buttonStyle(.plain)
-                Text("Throw along axis (world X/Y/Z):")
+                Text("Tap Reset to place ball in front. Throw by moving iPad quickly (accel > threshold).")
                     .font(.caption)
-                    .foregroundColor(.white)
-                HStack(spacing: 8) {
-                    ThrowAxisButton(title: "+X", color: .red) { arState.throwCommand = .throwXPos }
-                    ThrowAxisButton(title: "−X", color: .red.opacity(0.8)) { arState.throwCommand = .throwXNeg }
-                }
-                HStack(spacing: 8) {
-                    ThrowAxisButton(title: "+Y", color: .green) { arState.throwCommand = .throwYPos }
-                    ThrowAxisButton(title: "−Y", color: .green.opacity(0.8)) { arState.throwCommand = .throwYNeg }
-                }
-                HStack(spacing: 8) {
-                    ThrowAxisButton(title: "+Z", color: .blue) { arState.throwCommand = .throwZPos }
-                    ThrowAxisButton(title: "−Z", color: .blue.opacity(0.8)) { arState.throwCommand = .throwZNeg }
-                }
+                    .foregroundColor(.white.opacity(0.9))
             }
             .padding(16)
             .background(Color.black.opacity(0.5))

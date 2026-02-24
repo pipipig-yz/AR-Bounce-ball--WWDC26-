@@ -2,6 +2,7 @@ import UIKit
 import ARKit
 import SceneKit
 import SwiftUI
+import CoreMotion
 
 // MARK: - 物理碰撞类别（保证球与地面/墙能正确碰撞）
 
@@ -43,6 +44,19 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
     /// 小球速度（米/秒），每帧手动积分，不依赖 SceneKit 物理
     private var ballVelocity: SIMD3<Float> = SIMD3<Float>(0, 0, 0)
     private var lastUpdateTime: TimeInterval = 0
+    /// 球是否处于「握持」状态：Reset 后为 true，球不动；加速度超阈值抛出后为 false
+    private var ballIsHeld = true
+
+    /// 模块 4：Core Motion 检测「扔」动作
+    private let motionManager = CMMotionManager()
+    /// 加速度超过此阈值（m/s²）时触发抛球
+    private static let accelerationThrowThreshold: Double = 1
+    /// 抛球时初速度大小（m/s），方向为世界系下的加速度方向
+    private static let throwSpeedFromAccel: Float = 4.0
+    /// 抛球方向：横向（X/Z）分量乘此系数再归一化，使球更偏竖直弹跳（0=纯竖直，1=原方向）
+    private static let throwLateralScale: Float = 0.25
+    /// 每帧横向速度阻尼，使飞行中侧向速度逐渐衰减（保留竖直 Y）
+    private static let lateralDampingPerFrame: Float = 0.97
 
     /// 每帧更新，供 SwiftUI 或调试显示（可选）
     var onDistanceUpdate: (@Sendable (DistanceReading) -> Void)?
@@ -77,11 +91,24 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         startSession()
+        startMotionUpdates()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        motionManager.stopDeviceMotionUpdates()
         arView.session.pause()
+    }
+
+    /// 模块 4：启动 Core Motion，用于检测甩动并显示加速度
+    private func startMotionUpdates() {
+        guard motionManager.isDeviceMotionAvailable else { return }
+        motionManager.deviceMotionUpdateInterval = 1.0 / 60.0
+        motionManager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] motion, _ in
+            // 数据在回调中更新，renderer 中通过 motionManager.deviceMotion 读取最新值
+            _ = motion
+            _ = self
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -419,12 +446,8 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         node.simdPosition = ballWorldPosition
         node.physicsBody = nil
 
-        let horizontalForward = simd_normalize(SIMD3<Float>(dir.x, 0, dir.z))
-        ballVelocity = SIMD3<Float>(
-            horizontalForward.x * Self.ballInitialSpeed,
-            0,
-            horizontalForward.z * Self.ballInitialSpeed
-        )
+        ballVelocity = SIMD3<Float>(0, 0, 0)
+        ballIsHeld = true
 
         arView.scene.rootNode.addChildNode(node)
         ballNode = node
@@ -478,17 +501,18 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         let speed = Self.ballInitialSpeed
 
         ball.simdPosition = spawnPos
+        axesNode?.simdPosition = spawnPos
         switch command {
         case .reset:
             ballVelocity = SIMD3<Float>(0, 0, 0)
-        case .throwXPos:  ballVelocity = SIMD3<Float>(speed, 0, 0)
-        case .throwXNeg:  ballVelocity = SIMD3<Float>(-speed, 0, 0)
-        case .throwYPos:  ballVelocity = SIMD3<Float>(0, speed, 0)
-        case .throwYNeg:  ballVelocity = SIMD3<Float>(0, -speed, 0)
-        case .throwZPos:  ballVelocity = SIMD3<Float>(0, 0, speed)
-        case .throwZNeg:  ballVelocity = SIMD3<Float>(0, 0, -speed)
+            ballIsHeld = true
+        case .throwXPos:  ballVelocity = SIMD3<Float>(speed, 0, 0); ballIsHeld = false
+        case .throwXNeg:  ballVelocity = SIMD3<Float>(-speed, 0, 0); ballIsHeld = false
+        case .throwYPos:  ballVelocity = SIMD3<Float>(0, speed, 0); ballIsHeld = false
+        case .throwYNeg:  ballVelocity = SIMD3<Float>(0, -speed, 0); ballIsHeld = false
+        case .throwZPos:  ballVelocity = SIMD3<Float>(0, 0, speed); ballIsHeld = false
+        case .throwZNeg:  ballVelocity = SIMD3<Float>(0, 0, -speed); ballIsHeld = false
         }
-        axesNode?.simdPosition = spawnPos
     }
 
     // MARK: - 手动积分 + 地板/墙反弹（与绿色/蓝平面一致，不依赖 SceneKit 物理）
@@ -552,8 +576,29 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
             }
         }
 
+        vel.x *= Self.lateralDampingPerFrame
+        vel.z *= Self.lateralDampingPerFrame
+
         ball.simdPosition = pos
         ballVelocity = vel
+    }
+
+    /// 相机正前方放球位置（世界坐标）
+    private func ballSpawnPosition(frame: ARFrame) -> SIMD3<Float>? {
+        let cam = frame.camera.transform
+        let camPos = SIMD3<Float>(cam.columns.3.x, cam.columns.3.y, cam.columns.3.z)
+        let forward = -SIMD3<Float>(cam.columns.2.x, cam.columns.2.y, cam.columns.2.z)
+        let len = simd_length(forward)
+        guard len > 1e-6 else { return nil }
+        return camPos + Self.ballDistanceInFront * (forward / len)
+    }
+
+    /// 将设备系加速度（Core Motion userAcceleration）转为 AR 世界系：相机右=col0，上=col1，前=-col2
+    private func deviceAccelerationToWorld(deviceAccel: CMAcceleration, cameraTransform: simd_float4x4) -> SIMD3<Float> {
+        let r = SIMD3<Float>(Float(cameraTransform.columns.0.x), Float(cameraTransform.columns.0.y), Float(cameraTransform.columns.0.z))
+        let u = SIMD3<Float>(Float(cameraTransform.columns.1.x), Float(cameraTransform.columns.1.y), Float(cameraTransform.columns.1.z))
+        let f = -SIMD3<Float>(Float(cameraTransform.columns.2.x), Float(cameraTransform.columns.2.y), Float(cameraTransform.columns.2.z))
+        return Float(deviceAccel.x) * r + Float(deviceAccel.y) * u + Float(deviceAccel.z) * f
     }
 
     // MARK: - SCNSceneRendererDelegate（每帧更新）
@@ -566,6 +611,37 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                 applyThrowCommand(cmd, frame: frame)
                 arState?.throwCommand = nil
             }
+
+            let camTransform = frame.camera.transform
+            if let dm = motionManager.deviceMotion {
+                let ua = dm.userAcceleration
+                let worldAccel = deviceAccelerationToWorld(deviceAccel: ua, cameraTransform: camTransform)
+                let mag = simd_length(worldAccel)
+                let threshold = Float(Self.accelerationThrowThreshold)
+                arState?.accelerationDisplay = String(format: "Accel: %.2f, %.2f, %.2f\n|a|=%.2f (throw >%.1f)", worldAccel.x, worldAccel.y, worldAccel.z, mag, threshold)
+
+                if ballIsHeld, let ball = ballNode, mag >= threshold {
+                    var dir = worldAccel
+                    dir.x *= Self.throwLateralScale
+                    dir.z *= Self.throwLateralScale
+                    let len = simd_length(dir)
+                    if len > 1e-6 {
+                        dir = simd_normalize(dir)
+                    } else {
+                        dir = SIMD3<Float>(0, worldAccel.y >= 0 ? 1 : -1, 0)
+                    }
+                    ballVelocity = Self.throwSpeedFromAccel * dir
+                    ballIsHeld = false
+                }
+            } else {
+                arState?.accelerationDisplay = "Accel: — (motion unavailable)"
+            }
+
+            if ballIsHeld, let ball = ballNode, let spawn = ballSpawnPosition(frame: frame) {
+                ball.simdPosition = spawn
+                axesNode?.simdPosition = spawn
+            }
+
             let reading = performRaycasts(frame: frame)
             if reading.floorWorldPosition != nil { lastKnownFloorPosition = reading.floorWorldPosition }
             if reading.wallWorldPosition != nil {
@@ -588,7 +664,9 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                     lastKnownWallNormal = nOut
                 }
             }
-            stepBallPhysics(reading: reading, time: time)
+            if !ballIsHeld {
+                stepBallPhysics(reading: reading, time: time)
+            }
             updateCrosshairs(reading: reading)
             updateDistanceLabel(reading: reading, ballWorldPos: ballNode?.simdPosition)
             updateGroundAndWallPlanes(reading: reading)
