@@ -4,39 +4,29 @@ import SceneKit
 import SwiftUI
 import CoreMotion
 
-// MARK: - 物理碰撞类别（保证球与地面/墙能正确碰撞）
+// MARK: - 物理碰撞类别（保证球与地面能正确碰撞）
 
 private enum PhysicsCategory {
     static let ball: Int = 1 << 0
     static let floor: Int = 1 << 1
-    static let wall: Int = 1 << 2
 }
 
 // MARK: - 测距结果（供 UI 与模拟器一致）
 
 struct DistanceReading: Sendable {
     var toFloor: Float?
-    var toWall: Float?
     var floorScreenPoint: CGPoint?
-    var wallScreenPoint: CGPoint?
     var floorWorldPosition: SIMD3<Float>?
-    var wallWorldPosition: SIMD3<Float>?
-    var wallPlaneNormal: SIMD3<Float>?
-    /// 墙面射线命中的完整世界变换，用于让色块完全贴墙（与 AR 检测的墙面共面）
-    var wallPlaneTransform: simd_float4x4?
 }
 
-/// AR 相机 + LiDAR 测距（地面/墙）、十字准星、青色交线。
+/// AR 相机 + LiDAR 测距（地面）、十字准星。
 @MainActor
 final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNViewDelegate, SCNSceneRendererDelegate {
 
     private let arView = ARSCNView()
     private var groundCrosshairView: UIView!
-    private var wallCrosshairView: UIView!
     private var distanceLabel: UILabel!
-    private var cyanLineNode: SCNNode?
     private var groundPlaneNode: SCNNode?
-    private var wallPlaneNode: SCNNode?
 
     /// 模块 3：AR 场景中的 3D 球（首帧放在相机前方，之后由手动积分+反弹驱动，与绿色地板一致）
     private var ballNode: SCNNode?
@@ -70,10 +60,8 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
 
     private var lastReading = DistanceReading()
 
-    /// 上次有效的地板/墙位置（射线未命中时仍用它们做反弹，避免球一直下坠）
+    /// 上次有效的地板位置（射线未命中时仍用它做反弹，避免球一直下坠）
     private var lastKnownFloorPosition: SIMD3<Float>?
-    private var lastKnownWallPosition: SIMD3<Float>?
-    private var lastKnownWallNormal: SIMD3<Float>?
 
     /// 3D 坐标轴节点（X=红 Y=绿 Z=蓝，与 AR 世界系一致）
     private var axesNode: SCNNode?
@@ -124,11 +112,8 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
 
     private func setupCrosshairs() {
         groundCrosshairView = makeCrosshairView(color: .white)
-        wallCrosshairView = makeCrosshairView(color: .white)
         arView.addSubview(groundCrosshairView)
-        arView.addSubview(wallCrosshairView)
         groundCrosshairView.isHidden = true
-        wallCrosshairView.isHidden = true
     }
 
     private func makeCrosshairView(color: UIColor) -> UIView {
@@ -157,13 +142,13 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         distanceLabel.backgroundColor = UIColor.black.withAlphaComponent(0.5)
         distanceLabel.layer.cornerRadius = 6
         distanceLabel.clipsToBounds = true
-        distanceLabel.text = "Floor: —\nWall: —"
+        distanceLabel.text = "Floor: —"
         view.addSubview(distanceLabel)
     }
 
     private func startSession() {
         let config = ARWorldTrackingConfiguration()
-        config.planeDetection = [.horizontal, .vertical]
+        config.planeDetection = [.horizontal]
         config.isAutoFocusEnabled = true
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
             config.sceneReconstruction = .mesh
@@ -180,7 +165,6 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         let cam = frame.camera
         let camPos = cam.transform.columns.3
         let origin = SIMD3<Float>(camPos.x, camPos.y, camPos.z)
-        let camForward = -SIMD3<Float>(cam.transform.columns.2.x, cam.transform.columns.2.y, cam.transform.columns.2.z)
         let worldDown = SIMD3<Float>(0, -1, 0)
 
         var reading = DistanceReading()
@@ -197,31 +181,6 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
             if proj.z > 0 && proj.z < 1 {
                 reading.floorScreenPoint = CGPoint(x: CGFloat(proj.x), y: CGFloat(proj.y))
             }
-        }
-
-        let wallQuery = ARRaycastQuery(origin: origin, direction: camForward, allowing: .estimatedPlane, alignment: .vertical)
-        let wallResults = session.raycast(wallQuery)
-        if let first = wallResults.first {
-            let hitPos = SIMD3<Float>(first.worldTransform.columns.3.x, first.worldTransform.columns.3.y, first.worldTransform.columns.3.z)
-            reading.toWall = simd_length(hitPos - origin)
-            reading.wallWorldPosition = hitPos
-            let proj = arView.projectPoint(SCNVector3(hitPos.x, hitPos.y, hitPos.z))
-            if proj.z > 0 && proj.z < 1 {
-                reading.wallScreenPoint = CGPoint(x: CGFloat(proj.x), y: CGFloat(proj.y))
-            }
-            let t = first.worldTransform
-            let c0 = SIMD3<Float>(t.columns.0.x, t.columns.0.y, t.columns.0.z)
-            let c1 = SIMD3<Float>(t.columns.1.x, t.columns.1.y, t.columns.1.z)
-            let c2 = SIMD3<Float>(t.columns.2.x, t.columns.2.y, t.columns.2.z)
-            let toHit = simd_normalize(hitPos - origin)
-            let absY0 = abs(c0.y), absY1 = abs(c1.y), absY2 = abs(c2.y)
-            let raw: SIMD3<Float>
-            if absY0 <= absY1 && absY0 <= absY2 { raw = c0 }
-            else if absY1 <= absY2 { raw = c1 }
-            else { raw = c2 }
-            let normal = simd_dot(raw, toHit) <= 0 ? raw : -raw
-            reading.wallPlaneNormal = simd_normalize(normal)
-            reading.wallPlaneTransform = first.worldTransform
         }
 
         lastReading = reading
@@ -241,25 +200,15 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         } else {
             groundCrosshairView.isHidden = true
         }
-
-        if let p = reading.wallScreenPoint {
-            wallCrosshairView.isHidden = false
-            wallCrosshairView.center = p
-            wallCrosshairView.frame = CGRect(x: p.x - half, y: p.y - half, width: crossSize, height: crossSize)
-        } else {
-            wallCrosshairView.isHidden = true
-        }
     }
 
-    // MARK: - 地面/墙 0.5m 平面（贴地、贴墙，法线方向）
+    // MARK: - 地面 0.5m 平面（贴地，绿色）
 
     private static let planeSize: CGFloat = 0.5
 
-    private func updateGroundAndWallPlanes(reading: DistanceReading) {
+    private func updateGroundPlane(reading: DistanceReading) {
         groundPlaneNode?.removeFromParentNode()
         groundPlaneNode = nil
-        wallPlaneNode?.removeFromParentNode()
-        wallPlaneNode = nil
 
         if let floorPos = reading.floorWorldPosition {
             let plane = SCNPlane(width: Self.planeSize, height: Self.planeSize)
@@ -276,103 +225,13 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
             arView.scene.rootNode.addChildNode(node)
             groundPlaneNode = node
         }
-
-        guard let wallPos = reading.wallWorldPosition else { return }
-        let plane = SCNPlane(width: Self.planeSize, height: Self.planeSize)
-        let mat = plane.firstMaterial!
-        mat.diffuse.contents = UIColor.systemBlue
-        mat.transparency = 0.5
-        mat.isDoubleSided = true
-        mat.writesToDepthBuffer = false
-        mat.transparencyMode = .singleLayer
-        let node = SCNNode(geometry: plane)
-        node.renderingOrder = 100
-        node.simdPosition = wallPos
-        guard let camCol = arView.session.currentFrame?.camera.transform.columns.3 else { return }
-        let toCamera = SIMD3<Float>(camCol.x, camCol.y, camCol.z) - wallPos
-        if simd_length_squared(toCamera) < 1e-8 { return }
-        var wallNormal: SIMD3<Float>
-        if let hitTransform = reading.wallPlaneTransform {
-            let c0 = SIMD3<Float>(hitTransform.columns.0.x, hitTransform.columns.0.y, hitTransform.columns.0.z)
-            let c1 = SIMD3<Float>(hitTransform.columns.1.x, hitTransform.columns.1.y, hitTransform.columns.1.z)
-            let c2 = SIMD3<Float>(hitTransform.columns.2.x, hitTransform.columns.2.y, hitTransform.columns.2.z)
-            let absY0 = abs(c0.y), absY1 = abs(c1.y), absY2 = abs(c2.y)
-            let raw: SIMD3<Float>
-            if absY0 <= absY1 && absY0 <= absY2 { raw = c0 }
-            else if absY1 <= absY2 { raw = c1 }
-            else { raw = c2 }
-            wallNormal = simd_normalize(raw)
-            if simd_dot(wallNormal, toCamera) < 0 { wallNormal = -wallNormal }
-        } else {
-            wallNormal = (reading.wallPlaneNormal.flatMap { simd_length_squared($0) > 1e-6 ? simd_normalize($0) : nil }) ?? simd_normalize(toCamera)
-            if simd_dot(wallNormal, toCamera) < 0 { wallNormal = -wallNormal }
-        }
-        let worldUp = SIMD3<Float>(0, 1, 0)
-        let localZ = wallNormal
-        let localY = worldUp
-        let localX = simd_cross(localY, localZ)
-        if simd_length_squared(localX) > 1e-10 {
-            let rx = simd_normalize(localX)
-            let m = simd_float3x3(columns: (rx, localY, localZ))
-            node.simdOrientation = simd_quatf(m)
-        }
-        node.simdLocalRotate(by: simd_quatf(angle: .pi / 2, axis: SIMD3<Float>(0, 1, 0)))
-        arView.scene.rootNode.addChildNode(node)
-        wallPlaneNode = node
     }
 
-    // MARK: - 青色交线（仅当同时有地面+墙时，在两平面交线处画长圆柱）
-
-    private func updateCyanLine(reading: DistanceReading) {
-        cyanLineNode?.removeFromParentNode()
-        cyanLineNode = nil
-
-        guard let floorPos = reading.floorWorldPosition,
-              let wallPos = reading.wallWorldPosition else { return }
-
-        let floorY = floorPos.y
-        let groundNormal = SIMD3<Float>(0, 1, 0)
-        var wallNormal: SIMD3<Float>
-        if let n = reading.wallPlaneNormal, simd_length_squared(n) > 1e-6 {
-            wallNormal = simd_normalize(n)
-        } else {
-            let camPos = arView.session.currentFrame?.camera.transform.columns.3
-            let cam = camPos.map { SIMD3<Float>($0.x, 0, $0.z) } ?? SIMD3<Float>(0, 0, 0)
-            let toCam = cam - SIMD3<Float>(wallPos.x, 0, wallPos.z)
-            if simd_length_squared(toCam) < 1e-6 {
-                wallNormal = SIMD3<Float>(1, 0, 0)
-            } else {
-                wallNormal = simd_normalize(toCam)
-            }
-        }
-        let lineDir = simd_cross(groundNormal, wallNormal)
-        let dirLen = simd_length(lineDir)
-        if dirLen < 1e-4 { return }
-        let direction = simd_normalize(lineDir)
-        let lineOrigin = SIMD3<Float>(wallPos.x, floorY, wallPos.z)
-        let length: Float = 2.0
-        let radius: CGFloat = 0.008
-        let cylinder = SCNCylinder(radius: radius, height: CGFloat(length))
-        cylinder.firstMaterial?.diffuse.contents = UIColor.cyan
-        cylinder.firstMaterial?.emission.contents = UIColor.cyan
-        let node = SCNNode(geometry: cylinder)
-        node.simdPosition = lineOrigin
-        let axis = simd_cross(SIMD3<Float>(0, 1, 0), direction)
-        if simd_length_squared(axis) > 1e-10 {
-            let angle = acos(simd_dot(SIMD3<Float>(0, 1, 0), direction))
-            node.simdOrientation = simd_quatf(angle: angle, axis: simd_normalize(axis))
-        }
-        arView.scene.rootNode.addChildNode(node)
-        cyanLineNode = node
-    }
-
-    /// 显示相机到地板/墙、Ball→Floor、以及 Ball Y / Floor Y（同一世界坐标系，便于核对）。
+    /// 显示相机到地板、Ball→Floor、以及 Ball Y / Floor Y（同一世界坐标系，便于核对）。
     private func updateDistanceLabel(reading: DistanceReading, ballWorldPos: SIMD3<Float>? = nil) {
         var lines: [String] = []
         if let d = reading.toFloor { lines.append(String(format: "Floor: %.2f m", d)) }
         else { lines.append("Floor: —") }
-        if let d = reading.toWall { lines.append(String(format: "Wall: %.2f m", d)) }
-        else { lines.append("Wall: —") }
         let floorPos = reading.floorWorldPosition ?? lastKnownFloorPosition
         let ballPos = ballWorldPos ?? ballNode?.simdPosition
         if let bp = ballPos, let fp = floorPos {
@@ -521,12 +380,12 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         }
     }
 
-    // MARK: - 手动积分 + 地板/墙反弹（与绿色/蓝平面一致，不依赖 SceneKit 物理）
+    // MARK: - 手动积分 + 地板反弹（与绿色地板一致，不依赖 SceneKit 物理）
 
     private static let ballRadiusFloat: Float = Float(ballRadius)
     private static let gravity: Float = 9.8
 
-    /// 每帧：重力积分 + 地板/墙反弹，更新球位置与 ballVelocity；球位置与绿色地板同一坐标系。
+    /// 每帧：重力积分 + 地板反弹，更新球位置与 ballVelocity；球位置与绿色地板同一坐标系。
     private func stepBallPhysics(reading: DistanceReading, time: TimeInterval) {
         guard let ball = ballNode else { return }
         var pos = ball.simdPosition
@@ -541,44 +400,13 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         vel.y -= Self.gravity * dt
         pos += vel * dt
 
+        // 地面反弹：与地面平面相交则校正位置并反射法向速度（带恢复系数）
         let floorPos = reading.floorWorldPosition ?? lastKnownFloorPosition
         if let fp = floorPos {
             let distToFloor = pos.y - fp.y
             if distToFloor < r {
                 pos.y = fp.y + r
                 vel.y = max(0, -rest * vel.y)
-            }
-        }
-
-        let wallPos = reading.wallWorldPosition ?? lastKnownWallPosition
-        if let wp = wallPos {
-            var wallNormal: SIMD3<Float>?
-            if let hitTransform = reading.wallPlaneTransform {
-                let c0 = SIMD3<Float>(hitTransform.columns.0.x, hitTransform.columns.0.y, hitTransform.columns.0.z)
-                let c1 = SIMD3<Float>(hitTransform.columns.1.x, hitTransform.columns.1.y, hitTransform.columns.1.z)
-                let c2 = SIMD3<Float>(hitTransform.columns.2.x, hitTransform.columns.2.y, hitTransform.columns.2.z)
-                let camCol = arView.session.currentFrame?.camera.transform.columns.3
-                let toCamera = camCol.map { SIMD3<Float>($0.x, $0.y, $0.z) - wp } ?? SIMD3<Float>(0, 0, 0)
-                let absY0 = abs(c0.y), absY1 = abs(c1.y), absY2 = abs(c2.y)
-                let raw: SIMD3<Float> = absY0 <= absY1 && absY0 <= absY2 ? c0 : (absY1 <= absY2 ? c1 : c2)
-                var n = simd_normalize(raw)
-                if simd_dot(n, toCamera) < 0 { n = -n }
-                wallNormal = n
-            } else if let n = reading.wallPlaneNormal, simd_length_squared(n) > 1e-6 {
-                let camCol = arView.session.currentFrame?.camera.transform.columns.3
-                let toCamera = camCol.map { SIMD3<Float>($0.x, $0.y, $0.z) - wp } ?? SIMD3<Float>(0, 0, 0)
-                var nn = simd_normalize(n)
-                if simd_dot(nn, toCamera) < 0 { nn = -nn }
-                wallNormal = nn
-            } else {
-                wallNormal = lastKnownWallNormal
-            }
-            if let n = wallNormal {
-                let distToWall = simd_dot(pos - wp, n)
-                if distToWall < r {
-                    pos = pos + n * (r - distToWall)
-                    vel = vel - (1 + rest) * simd_dot(vel, n) * n
-                }
             }
         }
 
@@ -678,26 +506,6 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
 
             let reading = performRaycasts(frame: frame)
             if reading.floorWorldPosition != nil { lastKnownFloorPosition = reading.floorWorldPosition }
-            if reading.wallWorldPosition != nil {
-                lastKnownWallPosition = reading.wallWorldPosition
-                let wpos = reading.wallWorldPosition!
-                let camCol = frame.camera.transform.columns.3
-                let toCamera = SIMD3<Float>(camCol.x, camCol.y, camCol.z) - wpos
-                if let hitTransform = reading.wallPlaneTransform {
-                    let c0 = SIMD3<Float>(hitTransform.columns.0.x, hitTransform.columns.0.y, hitTransform.columns.0.z)
-                    let c1 = SIMD3<Float>(hitTransform.columns.1.x, hitTransform.columns.1.y, hitTransform.columns.1.z)
-                    let c2 = SIMD3<Float>(hitTransform.columns.2.x, hitTransform.columns.2.y, hitTransform.columns.2.z)
-                    let absY0 = abs(c0.y), absY1 = abs(c1.y), absY2 = abs(c2.y)
-                    let raw: SIMD3<Float> = absY0 <= absY1 && absY0 <= absY2 ? c0 : (absY1 <= absY2 ? c1 : c2)
-                    var nOut = simd_normalize(raw)
-                    if simd_dot(nOut, toCamera) < 0 { nOut = -nOut }
-                    lastKnownWallNormal = nOut
-                } else if let n = reading.wallPlaneNormal, simd_length_squared(n) > 1e-6 {
-                    var nOut = simd_normalize(n)
-                    if simd_dot(nOut, toCamera) < 0 { nOut = -nOut }
-                    lastKnownWallNormal = nOut
-                }
-            }
             if !ballIsHeld {
                 stepBallPhysics(reading: reading, time: time)
                 // 抓取判定：球在设备 0.35m 内且在视野内则固定不动，直到下次加速度 > 1 再脱手
@@ -721,8 +529,7 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
             }
             updateCrosshairs(reading: reading)
             updateDistanceLabel(reading: reading, ballWorldPos: ballNode?.simdPosition)
-            updateGroundAndWallPlanes(reading: reading)
-            updateCyanLine(reading: reading)
+            updateGroundPlane(reading: reading)
             onDistanceUpdate?(reading)
         }
     }
