@@ -526,7 +526,7 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         var pos = ball.simdPosition
         var vel = ballVelocity
         let r = Self.ballRadiusFloat
-        let rest = Float(Self.ballRestitution)
+        let rest = Float(arState?.ballRestitution ?? Double(Self.ballRestitution))
 
         var dt = Float(time - lastUpdateTime)
         if lastUpdateTime <= 0 || dt <= 0 || dt > 0.5 { dt = 1 / 60 }
@@ -618,23 +618,19 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                 let worldAccel = deviceAccelerationToWorld(deviceAccel: ua, cameraTransform: camTransform)
                 let mag = simd_length(worldAccel)
                 let threshold = Float(Self.accelerationThrowThreshold)
-                arState?.accelerationDisplay = String(format: "Accel: %.2f, %.2f, %.2f\n|a|=%.2f (throw >%.1f)", worldAccel.x, worldAccel.y, worldAccel.z, mag, threshold)
-
                 if ballIsHeld, let ball = ballNode, mag >= threshold {
-                    var dir = worldAccel
-                    dir.x *= Self.throwLateralScale
-                    dir.z *= Self.throwLateralScale
-                    let len = simd_length(dir)
+                    // 加速度绝对值超过阈值时，抛出方向为摄像头朝向（世界系）
+                    let forward = -SIMD3<Float>(camTransform.columns.2.x, camTransform.columns.2.y, camTransform.columns.2.z)
+                    let len = simd_length(forward)
+                    let dir: SIMD3<Float>
                     if len > 1e-6 {
-                        dir = simd_normalize(dir)
+                        dir = forward / len
                     } else {
-                        dir = SIMD3<Float>(0, worldAccel.y >= 0 ? 1 : -1, 0)
+                        dir = SIMD3<Float>(0, 1, 0)
                     }
                     ballVelocity = Self.throwSpeedFromAccel * dir
                     ballIsHeld = false
                 }
-            } else {
-                arState?.accelerationDisplay = "Accel: — (motion unavailable)"
             }
 
             if ballIsHeld, let ball = ballNode, let spawn = ballSpawnPosition(frame: frame) {

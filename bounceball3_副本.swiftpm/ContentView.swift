@@ -12,11 +12,9 @@ enum ThrowCommand {
     case throwZNeg
 }
 
-/// Shared state: SwiftUI sets throwCommand, AR view controller reads and applies then clears; AR VC writes accelerationDisplay for overlay.
+/// Shared state: SwiftUI sets throwCommand, AR view controller reads and applies then clears.
 final class ARControllerState: ObservableObject {
     @Published var throwCommand: ThrowCommand?
-    /// Module 4: Current acceleration (x, y, z, magnitude) for on-screen display.
-    @Published var accelerationDisplay: String = "Accel: —"
     /// Ball restitution (bounciness), 0...1. Used by AR camera VC in physics.
     @Published var ballRestitution: Double = 0.75
 }
@@ -44,21 +42,28 @@ struct AROverlayView: View {
 
     var body: some View {
         VStack {
-            // Top: acceleration display (Module 4) + XYZ legend
+            // Top: XYZ legend 右上角
             HStack(alignment: .top) {
-                Text(arState.accelerationDisplay)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(.white)
-                    .padding(8)
-                    .background(Color.black.opacity(0.5))
-                    .cornerRadius(8)
-                    .padding(12)
                 Spacer()
                 XYZCoordinateLegend()
                     .padding(12)
             }
             .frame(maxWidth: .infinity)
             Spacer()
+            // 弹性系数滑动杆
+            VStack(alignment: .leading, spacing: 6) {
+                Text("弹性系数: \(arState.ballRestitution, specifier: "%.2f")")
+                    .font(.caption)
+                    .foregroundColor(.white)
+                Slider(value: $arState.ballRestitution, in: 0...1, step: 0.05)
+                    .tint(.white)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.5))
+            .cornerRadius(10)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 8)
             // Bottom: Reset only — ball appears in front and stays until you throw (accel > threshold)
             VStack(spacing: 12) {
                 Button(action: { arState.throwCommand = .reset }) {
