@@ -63,8 +63,12 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
     /// 上次有效的地板位置（射线未命中时仍用它做反弹，避免球一直下坠）
     private var lastKnownFloorPosition: SIMD3<Float>?
 
-    /// 3D 坐标轴节点（X=红 Y=绿 Z=蓝，与 AR 世界系一致）
-    private var axesNode: SCNNode?
+    /// Challenge 1：当前这一投自出手以来的反弹次数（出手时清零，每次触地+1）
+    private var bounceCountSinceThrow: Int = 0
+    /// Challenge 1：球贴地且速度极小的连续帧数，超过阈值判为「静止」失败
+    private var ballAtRestFrameCount: Int = 0
+    private static let ballAtRestSpeedThreshold: Float = 0.15
+    private static let ballAtRestFramesThreshold: Int = 30
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -256,31 +260,63 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
     private static let ballInitialSpeed: Float = 2.5
     private static let ballRestitution: CGFloat = 0.75
 
-    /// 生成小球纹理：橙底 + 高光渐变，用于 diffuse
+    /// 生成绿色球体纹理 + 网球缝线（Paul Bourke 参数方程 → 等距柱状投影贴图）
+    /// https://paulbourke.net/geometry/spherical/
+    /// x = sin(π/2-(π/2-A)cos(T)) cos(T/2+A sin(2T)), y = ... sin(T/2+A sin(2T)), z = cos(π/2-(π/2-A)cos(T))
+    /// T ∈ [0, 4π], A = 0.44
     private static func makeBallTexture() -> UIImage? {
         let size = CGSize(width: 256, height: 256)
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { ctx in
             let rect = CGRect(origin: .zero, size: size)
-            let center = CGPoint(x: rect.midX, y: rect.midY)
-            let maxR = min(rect.width, rect.height) / 2
-            let colors = [
-                UIColor(red: 1.0, green: 0.6, blue: 0.2, alpha: 1).cgColor,
-                UIColor(red: 0.9, green: 0.45, blue: 0.1, alpha: 1).cgColor
-            ] as CFArray
-            guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) else { return }
-            ctx.cgContext.drawRadialGradient(
-                gradient,
-                startCenter: CGPoint(x: center.x - maxR * 0.3, y: center.y - maxR * 0.3),
-                startRadius: 0,
-                endCenter: center,
-                endRadius: maxR,
-                options: []
-            )
-            // 高光小圆（左上）
-            let highlightRect = CGRect(x: size.width * 0.2, y: size.height * 0.15, width: size.width * 0.35, height: size.height * 0.35)
-            UIColor.white.withAlphaComponent(0.5).setFill()
-            ctx.cgContext.fillEllipse(in: highlightRect)
+            let cg = ctx.cgContext
+            let w = size.width
+            let h = size.height
+            cg.setFillColor(UIColor(red: 0.35, green: 0.85, blue: 0.28, alpha: 1).cgColor)
+            cg.fill(rect)
+
+            let A: Double = 0.44
+            let steps = 600
+            var points: [(u: CGFloat, v: CGFloat)] = []
+            for i in 0...steps {
+                let T = 4.0 * Double.pi * Double(i) / Double(steps)
+                let inner = .pi/2 - (.pi/2 - A) * cos(T)
+                let x = sin(inner) * cos(T/2 + A * sin(2*T))
+                let y = sin(inner) * sin(T/2 + A * sin(2*T))
+                let z = cos(inner)
+                let lon = atan2(y, x)
+                let lat = asin(max(-1, min(1, z)))
+                let u = CGFloat((lon + .pi) / (2 * .pi))
+                let v = CGFloat(0.5 + lat / .pi)
+                points.append((u, v))
+            }
+
+            let path = CGMutablePath()
+            for i in 0..<points.count {
+                let (u, v) = points[i]
+                let px = u * w
+                let py = (1.0 - v) * h
+                if i == 0 { path.move(to: CGPoint(x: px, y: py)) }
+                else {
+                    let (uPrev, vPrev) = points[i - 1]
+                    let du = u - uPrev
+                    if du > 0.5 {
+                        path.addLine(to: CGPoint(x: w, y: (1.0 - vPrev) * h))
+                        path.move(to: CGPoint(x: 0, y: py))
+                    } else if du < -0.5 {
+                        path.addLine(to: CGPoint(x: 0, y: (1.0 - vPrev) * h))
+                        path.move(to: CGPoint(x: w, y: py))
+                    } else {
+                        path.addLine(to: CGPoint(x: px, y: py))
+                    }
+                }
+            }
+            cg.setStrokeColor(UIColor.white.cgColor)
+            cg.setLineWidth(5)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            cg.addPath(path)
+            cg.strokePath()
         }
     }
 
@@ -299,11 +335,11 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         mat.diffuse.contents = Self.makeBallTexture()
         mat.diffuse.wrapS = .repeat
         mat.diffuse.wrapT = .repeat
-        mat.specular.contents = UIColor.white
-        mat.specular.intensity = 1.2
-        mat.shininess = 0.9
-        mat.reflective.contents = UIColor.black.withAlphaComponent(0.3)
-        mat.reflective.intensity = 0.4
+        mat.specular.contents = UIColor.black
+        mat.specular.intensity = 0
+        mat.shininess = 0
+        mat.reflective.contents = nil
+        mat.reflective.intensity = 0
         let node = SCNNode(geometry: sphere)
         node.name = "ball"
         node.simdPosition = ballWorldPosition
@@ -315,39 +351,6 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         arView.scene.rootNode.addChildNode(node)
         ballNode = node
         hasPlacedInitialBall = true
-        addAxesNode(at: ballWorldPosition)
-    }
-
-    // MARK: - 3D 坐标轴（X=红 Y=绿 Z=蓝，与 ARKit 世界系一致：Y 上 X 右 Z 朝相机）
-
-    private static let axesLength: Float = 0.15
-    private static let axesRadius: CGFloat = 0.004
-
-    private func addAxesNode(at position: SIMD3<Float>) {
-        axesNode?.removeFromParentNode()
-        let parent = SCNNode()
-        parent.simdPosition = position
-        parent.name = "axes"
-
-        let xAxis = SCNNode(geometry: SCNCylinder(radius: Self.axesRadius, height: CGFloat(Self.axesLength)))
-        xAxis.geometry?.firstMaterial?.diffuse.contents = UIColor.red
-        xAxis.simdPosition = SIMD3<Float>(Self.axesLength / 2, 0, 0)
-        xAxis.simdOrientation = simd_quatf(angle: .pi / 2, axis: SIMD3<Float>(0, 0, 1))
-        parent.addChildNode(xAxis)
-
-        let yAxis = SCNNode(geometry: SCNCylinder(radius: Self.axesRadius, height: CGFloat(Self.axesLength)))
-        yAxis.geometry?.firstMaterial?.diffuse.contents = UIColor.green
-        yAxis.simdPosition = SIMD3<Float>(0, Self.axesLength / 2, 0)
-        parent.addChildNode(yAxis)
-
-        let zAxis = SCNNode(geometry: SCNCylinder(radius: Self.axesRadius, height: CGFloat(Self.axesLength)))
-        zAxis.geometry?.firstMaterial?.diffuse.contents = UIColor.blue
-        zAxis.simdPosition = SIMD3<Float>(0, 0, Self.axesLength / 2)
-        zAxis.simdOrientation = simd_quatf(angle: -.pi / 2, axis: SIMD3<Float>(1, 0, 0))
-        parent.addChildNode(zAxis)
-
-        arView.scene.rootNode.addChildNode(parent)
-        axesNode = parent
     }
 
     // MARK: - 处理 Reset / 沿轴投掷
@@ -364,19 +367,18 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         let speed = Self.ballInitialSpeed
 
         ball.simdPosition = spawnPos
-        axesNode?.simdPosition = spawnPos
         switch command {
         case .reset:
             ballVelocity = SIMD3<Float>(0, 0, 0)
             ballIsHeld = true
             ballHeldFollowsSpawn = true
             caughtBallOffsetInCameraSpace = nil
-        case .throwXPos:  ballVelocity = SIMD3<Float>(speed, 0, 0); ballIsHeld = false
-        case .throwXNeg:  ballVelocity = SIMD3<Float>(-speed, 0, 0); ballIsHeld = false
-        case .throwYPos:  ballVelocity = SIMD3<Float>(0, speed, 0); ballIsHeld = false
-        case .throwYNeg:  ballVelocity = SIMD3<Float>(0, -speed, 0); ballIsHeld = false
-        case .throwZPos:  ballVelocity = SIMD3<Float>(0, 0, speed); ballIsHeld = false
-        case .throwZNeg:  ballVelocity = SIMD3<Float>(0, 0, -speed); ballIsHeld = false
+        case .throwXPos:  ballVelocity = SIMD3<Float>(speed, 0, 0); ballIsHeld = false; bounceCountSinceThrow = 0
+        case .throwXNeg:  ballVelocity = SIMD3<Float>(-speed, 0, 0); ballIsHeld = false; bounceCountSinceThrow = 0
+        case .throwYPos:  ballVelocity = SIMD3<Float>(0, speed, 0); ballIsHeld = false; bounceCountSinceThrow = 0
+        case .throwYNeg:  ballVelocity = SIMD3<Float>(0, -speed, 0); ballIsHeld = false; bounceCountSinceThrow = 0
+        case .throwZPos:  ballVelocity = SIMD3<Float>(0, 0, speed); ballIsHeld = false; bounceCountSinceThrow = 0
+        case .throwZNeg:  ballVelocity = SIMD3<Float>(0, 0, -speed); ballIsHeld = false; bounceCountSinceThrow = 0
         }
     }
 
@@ -407,6 +409,7 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
             if distToFloor < r {
                 pos.y = fp.y + r
                 vel.y = max(0, -rest * vel.y)
+                bounceCountSinceThrow += 1
             }
         }
 
@@ -484,13 +487,13 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                     ballVelocity = Self.throwSpeedFromAccel * dir
                     ballIsHeld = false
                     caughtBallOffsetInCameraSpace = nil
+                    bounceCountSinceThrow = 0
                 }
             }
 
             if ballIsHeld, let ball = ballNode {
                 if ballHeldFollowsSpawn, let spawn = ballSpawnPosition(frame: frame) {
                     ball.simdPosition = spawn
-                    axesNode?.simdPosition = spawn
                 } else if let offset = caughtBallOffsetInCameraSpace {
                     // 抓取状态：球跟随设备，保持与设备的相对位置和距离
                     let cam = frame.camera.transform
@@ -500,7 +503,6 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                     let forward = -SIMD3<Float>(cam.columns.2.x, cam.columns.2.y, cam.columns.2.z)
                     let worldOffset = offset.x * right + offset.y * up + offset.z * forward
                     ball.simdPosition = camPos + worldOffset
-                    axesNode?.simdPosition = ball.simdPosition
                 }
             }
 
@@ -508,11 +510,48 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
             if reading.floorWorldPosition != nil { lastKnownFloorPosition = reading.floorWorldPosition }
             if !ballIsHeld {
                 stepBallPhysics(reading: reading, time: time)
+                // Challenge 1：出手时清零反弹计数（在脱手处已统一清零，此处仅做静止检测）
+                let floorPos = reading.floorWorldPosition ?? lastKnownFloorPosition
+                if arState?.challenge1Active == true, let fp = floorPos, let ball = ballNode {
+                    let distToFloor = ball.simdPosition.y - fp.y
+                    let speed = simd_length(ballVelocity)
+                    if distToFloor < Self.ballRadiusFloat + 0.02, speed < Self.ballAtRestSpeedThreshold {
+                        ballAtRestFrameCount += 1
+                        if ballAtRestFrameCount >= Self.ballAtRestFramesThreshold {
+                            arState?.challenge1FailMessage = "Ball came to rest on the ground."
+                            arState?.challenge1ShowFailAlert = true
+                            arState?.challenge1Active = false
+                            ballAtRestFrameCount = 0
+                        }
+                    } else {
+                        ballAtRestFrameCount = 0
+                    }
+                    if bounceCountSinceThrow >= 2 {
+                        arState?.challenge1FailMessage = "Ball bounced more than once."
+                        arState?.challenge1ShowFailAlert = true
+                        arState?.challenge1Active = false
+                    }
+                }
                 // 抓取判定：球在设备 0.35m 内且在视野内则固定不动，直到下次加速度 > 1 再脱手
                 if let ball = ballNode {
                     let camPos = SIMD3<Float>(frame.camera.transform.columns.3.x, frame.camera.transform.columns.3.y, frame.camera.transform.columns.3.z)
                     let dist = simd_length(ball.simdPosition - camPos)
                     if dist < Self.ballCatchDistance, isBallInFOV(ballWorldPos: ball.simdPosition, frame: frame) {
+                        if arState?.challenge1Active == true {
+                            if bounceCountSinceThrow >= 2 {
+                                arState?.challenge1FailMessage = "Ball bounced more than once."
+                                arState?.challenge1ShowFailAlert = true
+                                arState?.challenge1Active = false
+                            } else {
+                                let newCount = (arState?.challenge1CaughtCount ?? 0) + 1
+                                arState?.challenge1CaughtCount = newCount
+                                if newCount >= 10 {
+                                    arState?.challenge1ShowSuccessAlert = true
+                                    arState?.challenge1Active = false
+                                }
+                            }
+                            bounceCountSinceThrow = 0
+                        }
                         ballIsHeld = true
                         ballHeldFollowsSpawn = false
                         ballVelocity = SIMD3<Float>(0, 0, 0)
@@ -523,10 +562,12 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                         let up = SIMD3<Float>(cam.columns.1.x, cam.columns.1.y, cam.columns.1.z)
                         let forward = -SIMD3<Float>(cam.columns.2.x, cam.columns.2.y, cam.columns.2.z)
                         caughtBallOffsetInCameraSpace = SIMD3<Float>(simd_dot(right, toBall), simd_dot(up, toBall), simd_dot(forward, toBall))
-                        axesNode?.simdPosition = ball.simdPosition
                     }
                 }
+            } else {
+                ballAtRestFrameCount = 0
             }
+            arState?.ballIsHeld = ballIsHeld
             updateCrosshairs(reading: reading)
             updateDistanceLabel(reading: reading, ballWorldPos: ballNode?.simdPosition)
             updateGroundPlane(reading: reading)

@@ -17,6 +17,16 @@ final class ARControllerState: ObservableObject {
     @Published var throwCommand: ThrowCommand?
     /// Ball restitution (bounciness), 0...1. Used by AR camera VC in physics.
     @Published var ballRestitution: Double = 0.75
+    /// 球是否被抓住：true = 抓住（中心框红色），false = 未抓住（中心框灰色）
+    @Published var ballIsHeld: Bool = true
+
+    // MARK: - Challenge 1
+    @Published var challenge1Active: Bool = false
+    @Published var challenge1CaughtCount: Int = 0
+    @Published var challenge1ShowIntroSheet: Bool = false
+    @Published var challenge1ShowFailAlert: Bool = false
+    @Published var challenge1ShowSuccessAlert: Bool = false
+    @Published var challenge1FailMessage: String = ""
 }
 
 struct ContentView: View {
@@ -42,10 +52,10 @@ struct AROverlayView: View {
 
     var body: some View {
         ZStack {
-            // 抓取区域：屏幕中央 50%，红色虚线框
+            // 抓取区域：屏幕中央 50%；抓住时红色，未抓住时灰色
             GeometryReader { geo in
                 Rectangle()
-                    .stroke(Color.red, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    .stroke(arState.ballIsHeld ? Color.red : Color.gray, style: StrokeStyle(lineWidth: 6, dash: [10, 8]))
                     .frame(width: geo.size.width * 0.5, height: geo.size.height * 0.5)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -82,30 +92,100 @@ struct AROverlayView: View {
             }
             .frame(maxWidth: .infinity)
             Spacer()
-            // Bottom: Reset only — ball appears in front and stays until you throw (accel > threshold)
-            VStack(spacing: 12) {
+            // 左下角：Reset 按钮；最下方：Challenge 1 按钮
+            HStack(alignment: .bottom) {
                 Button(action: { arState.throwCommand = .reset }) {
                     Label("Reset", systemImage: "arrow.counterclockwise")
                         .font(.headline)
-                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 16)
                         .padding(.vertical, 10)
                         .background(Color.blue.opacity(0.8))
                         .foregroundColor(.white)
                         .cornerRadius(10)
                 }
                 .buttonStyle(.plain)
-                Text("Tap Reset to place ball in front. Throw by moving iPad quickly (accel > threshold).")
-                    .font(.caption)
-                    .foregroundColor(.white.opacity(0.9))
+                Spacer(minLength: 0)
             }
-            .padding(16)
-            .background(Color.black.opacity(0.5))
-            .cornerRadius(12)
-            .padding(.horizontal, 20)
+            .padding(.leading, 20)
             .padding(.bottom, 32)
+
+            // 最底部：Challenge 1 按钮 + 进行中时显示计数
+            VStack(spacing: 8) {
+                if arState.challenge1Active {
+                    Text("Caught: \(arState.challenge1CaughtCount) / 10")
+                        .font(.headline.monospacedDigit())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.6))
+                        .cornerRadius(8)
+                }
+                Button(action: {
+                    arState.challenge1CaughtCount = 0
+                    arState.challenge1ShowIntroSheet = true
+                }) {
+                    Text("Challenge 1")
+                        .font(.headline)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .background(Color.orange.opacity(0.9))
+                        .foregroundColor(.white)
+                        .cornerRadius(10)
+                }
+                .buttonStyle(.plain)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 24)
             }
         }
         .allowsHitTesting(true)
+        .sheet(isPresented: $arState.challenge1ShowIntroSheet) {
+            Challenge1IntroView(arState: arState)
+        }
+        .alert("Challenge Failed", isPresented: $arState.challenge1ShowFailAlert) {
+            Button("OK", role: .cancel) {
+                arState.challenge1ShowFailAlert = false
+            }
+        } message: {
+            Text(arState.challenge1FailMessage)
+        }
+        .alert("Challenge Complete!", isPresented: $arState.challenge1ShowSuccessAlert) {
+            Button("OK", role: .cancel) {
+                arState.challenge1ShowSuccessAlert = false
+            }
+        } message: {
+            Text("You caught the ball 10 times without a second bounce. Well done!")
+        }
+    }
+}
+
+struct Challenge1IntroView: View {
+    @ObservedObject var arState: ARControllerState
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("Try to catch the bounce ball 10 times (and it should not bounce a second time).")
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Caught: \(arState.challenge1CaughtCount) / 10")
+                    .font(.title2.monospacedDigit())
+                    .frame(maxWidth: .infinity)
+                Spacer(minLength: 0)
+            }
+            .padding(24)
+            .navigationTitle("Challenge 1")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Start") {
+                        arState.challenge1Active = true
+                        dismiss()
+                    }
+                }
+            }
+        }
     }
 }
 
