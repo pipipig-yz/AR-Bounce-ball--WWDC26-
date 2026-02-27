@@ -27,10 +27,27 @@ final class ARControllerState: ObservableObject {
     @Published var challenge1ShowFailAlert: Bool = false
     @Published var challenge1ShowSuccessAlert: Bool = false
     @Published var challenge1FailMessage: String = ""
+
+    // MARK: - Challenge 2
+    @Published var challenge2Active: Bool = false
+    /// Number of successful catches in Challenge 2
+    @Published var challenge2CaughtCount: Int = 0
+    @Published var challenge2ShowIntroSheet: Bool = false
+    @Published var challenge2ShowFailAlert: Bool = false
+    @Published var challenge2ShowSuccessAlert: Bool = false
+    @Published var challenge2FailMessage: String = ""
+
+    // MARK: - Lifetime catch record (outside challenges)
+    @Published var lifetimeCatchStreak: Int = 0
+    @Published var lifetimeCatchRecord: Int = 0
+
+    /// 点击 Help 时设为 true，用于再次弹出教程
+    @Published var showHelpTutorial: Bool = false
 }
 
 struct ContentView: View {
     @StateObject private var arState = ARControllerState()
+    @State private var showOnboardingTutorial: Bool = true
 
     var body: some View {
         #if targetEnvironment(simulator)
@@ -40,6 +57,15 @@ struct ContentView: View {
             ARViewControllerRepresentable(arState: arState)
                 .ignoresSafeArea()
             AROverlayView(arState: arState)
+        }
+        .sheet(isPresented: Binding(
+            get: { showOnboardingTutorial || arState.showHelpTutorial },
+            set: { if !$0 { showOnboardingTutorial = false; arState.showHelpTutorial = false } }
+        )) {
+            OnboardingTutorialView(isPresented: Binding(
+                get: { showOnboardingTutorial || arState.showHelpTutorial },
+                set: { if !$0 { showOnboardingTutorial = false; arState.showHelpTutorial = false } }
+            ))
         }
         #endif
     }
@@ -60,56 +86,32 @@ struct AROverlayView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .allowsHitTesting(false)
-            VStack {
-            // Top: XYZ legend + 弹性系数选项 右上角
-            HStack(alignment: .top, spacing: 12) {
-                Spacer()
-                // 弹性系数选项（右侧）
-                VStack(alignment: .trailing, spacing: 6) {
-                    Text("弹性系数")
-                        .font(.caption2)
-                        .foregroundColor(.white.opacity(0.9))
-                    HStack(spacing: 6) {
-                        ForEach([0.7, 0.75, 0.8, 0.85], id: \.self) { value in
-                            Button(action: { arState.ballRestitution = value }) {
-                                Text(String(format: "%.2f", value))
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundColor(arState.ballRestitution == value ? .black : .white)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(arState.ballRestitution == value ? Color.white : Color.white.opacity(0.3))
-                                    .cornerRadius(6)
-                            }
-                            .buttonStyle(.plain)
-                        }
+            // 顶部：接住次数与记录 + Help
+            VStack(spacing: 4) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("You caught \(arState.lifetimeCatchStreak) times.")
+                        Text("Your record is \(arState.lifetimeCatchRecord) times.")
                     }
+                    .font(.headline.monospacedDigit())
+                    .foregroundColor(.white)
+                    Spacer(minLength: 0)
+                    Button(action: { arState.showHelpTutorial = true }) {
+                        Label("Help", systemImage: "questionmark.circle.fill")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color.black.opacity(0.5))
+                            .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .padding(8)
-                .background(Color.black.opacity(0.5))
-                .cornerRadius(8)
-                XYZCoordinateLegend()
-                    .padding(12)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
             }
-            .frame(maxWidth: .infinity)
-            Spacer()
-            // 左下角：Reset 按钮；最下方：Challenge 1 按钮
-            HStack(alignment: .bottom) {
-                Button(action: { arState.throwCommand = .reset }) {
-                    Label("Reset", systemImage: "arrow.counterclockwise")
-                        .font(.headline)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(Color.blue.opacity(0.8))
-                        .foregroundColor(.white)
-                        .cornerRadius(10)
-                }
-                .buttonStyle(.plain)
-                Spacer(minLength: 0)
-            }
-            .padding(.leading, 20)
-            .padding(.bottom, 32)
-
-            // 最底部：Challenge 1 按钮 + 进行中时显示计数
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            // 底部：Reset 靠左，Challenge 1/2 居中，Quit 靠右（进行中时）；无磨砂条，贴屏幕最下方
             VStack(spacing: 8) {
                 if arState.challenge1Active {
                     Text("Caught: \(arState.challenge1CaughtCount) / 10")
@@ -120,23 +122,77 @@ struct AROverlayView: View {
                         .background(Color.black.opacity(0.6))
                         .cornerRadius(8)
                 }
-                Button(action: {
-                    arState.challenge1CaughtCount = 0
-                    arState.challenge1ShowIntroSheet = true
-                }) {
-                    Text("Challenge 1")
-                        .font(.headline)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 10)
-                        .background(Color.orange.opacity(0.9))
+                if arState.challenge2Active {
+                    Text("Catches: \(arState.challenge2CaughtCount) / 10 · move > 0.25 m each time")
+                        .font(.headline.monospacedDigit())
                         .foregroundColor(.white)
-                        .cornerRadius(10)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.6))
+                        .cornerRadius(8)
                 }
-                .buttonStyle(.plain)
+                HStack(spacing: 12) {
+                    Button(action: { arState.throwCommand = .reset }) {
+                        Label("Reset", systemImage: "arrow.counterclockwise")
+                            .font(.headline)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Color.blue.opacity(0.8))
+                            .foregroundColor(.white)
+                            .cornerRadius(10)
+                    }
+                    .disabled(arState.challenge1Active || arState.challenge2Active)
+                    .opacity((arState.challenge1Active || arState.challenge2Active) ? 0.4 : 1.0)
+                    .buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                    Button(action: {
+                        arState.challenge1CaughtCount = 0
+                        arState.challenge1ShowIntroSheet = true
+                    }) {
+                        Text("Challenge 1")
+                            .font(.headline)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 10)
+                            .background(Color.orange.opacity(0.9))
+                            .foregroundColor(.white)
+                            .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
+                    Button(action: {
+                        arState.challenge2CaughtCount = 0
+                        arState.challenge2ShowIntroSheet = true
+                    }) {
+                        Text("Challenge 2")
+                            .font(.headline)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 10)
+                            .background(Color.purple.opacity(0.9))
+                            .foregroundColor(.white)
+                            .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                    Button(action: {
+                        arState.challenge1Active = false
+                        arState.challenge2Active = false
+                    }) {
+                        Text("Quit Challenge")
+                            .font(.headline)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Color.red.opacity(0.9))
+                            .foregroundColor(.white)
+                            .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!arState.challenge1Active && !arState.challenge2Active)
+                    .opacity((arState.challenge1Active || arState.challenge2Active) ? 1.0 : 0.4)
+                }
+                .padding(.horizontal, 16)
             }
-            .frame(maxWidth: .infinity)
             .padding(.bottom, 24)
-            }
+            .frame(maxWidth: .infinity)
+            .frame(maxHeight: .infinity, alignment: .bottom)
         }
         .allowsHitTesting(true)
         .sheet(isPresented: $arState.challenge1ShowIntroSheet) {
@@ -156,31 +212,56 @@ struct AROverlayView: View {
         } message: {
             Text("You caught the ball 10 times without a second bounce. Well done!")
         }
+        .sheet(isPresented: $arState.challenge2ShowIntroSheet) {
+            Challenge2IntroView(arState: arState)
+        }
+        .alert("Challenge 2 Failed", isPresented: $arState.challenge2ShowFailAlert) {
+            Button("OK", role: .cancel) {
+                arState.challenge2ShowFailAlert = false
+            }
+        } message: {
+            Text(arState.challenge2FailMessage)
+        }
+        .alert("Challenge 2 Complete!", isPresented: $arState.challenge2ShowSuccessAlert) {
+            Button("OK", role: .cancel) {
+                arState.challenge2ShowSuccessAlert = false
+            }
+        } message: {
+            Text("You cleared Challenge 2 with clean single bounces and enough movement. Great job!")
+        }
     }
 }
-
 struct Challenge1IntroView: View {
     @ObservedObject var arState: ARControllerState
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Try to catch the bounce ball 10 times (and it should not bounce a second time).")
-                    .font(.body)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Caught: \(arState.challenge1CaughtCount) / 10")
-                    .font(.title2.monospacedDigit())
-                    .frame(maxWidth: .infinity)
-                Spacer(minLength: 0)
+            ZStack {
+                Color.black.opacity(0.4)
+                    .ignoresSafeArea()
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Try to catch the bounce ball 10 times (and it should not bounce a second time).")
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Caught: \(arState.challenge1CaughtCount) / 10")
+                        .font(.title2.monospacedDigit())
+                        .frame(maxWidth: .infinity)
+                    Spacer(minLength: 0)
+                }
+                .padding(24)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .padding(24)
             }
-            .padding(24)
             .navigationTitle("Challenge 1")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Start") {
+                        arState.challenge1CaughtCount = 0
                         arState.challenge1Active = true
+                        arState.challenge2Active = false
+                        arState.throwCommand = .reset
                         dismiss()
                     }
                 }
@@ -189,53 +270,162 @@ struct Challenge1IntroView: View {
     }
 }
 
-struct XYZCoordinateLegend: View {
+struct Challenge2IntroView: View {
+    @ObservedObject var arState: ARControllerState
+    @Environment(\.dismiss) private var dismiss
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("World axes (AR)")
-                .font(.caption2)
-                .foregroundColor(.white.opacity(0.9))
-            HStack(spacing: 12) {
-                AxisLabel(axis: "X", color: .red)   // right
-                AxisLabel(axis: "Y", color: .green) // up
-                AxisLabel(axis: "Z", color: .blue)  // toward you
+        NavigationStack {
+            ZStack {
+                Color.black.opacity(0.4)
+                    .ignoresSafeArea()
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Goal: catch the ball 10 times.")
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Rules:")
+                        .font(.body.weight(.semibold))
+                    Text("• On each throw the ball is allowed to touch the floor only once. If it bounces on the floor a second time, the challenge fails.")
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("• The counter increases every time you successfully catch the ball again.")
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("• For every throw, the distance between where you release the ball and where you catch it next must be greater than 0.25 m. If you move less than 0.25 m, the challenge fails.")
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Catches: \(arState.challenge2CaughtCount) / 10")
+                        .font(.title2.monospacedDigit())
+                        .frame(maxWidth: .infinity)
+                    Spacer(minLength: 0)
+                }
+                .padding(24)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .padding(24)
             }
-            Text("Y ↑  X →  Z ⊙")
-                .font(.system(.caption2, design: .monospaced))
-                .foregroundColor(.white.opacity(0.7))
-        }
-        .padding(8)
-        .background(Color.black.opacity(0.5))
-        .cornerRadius(8)
-    }
-}
-
-struct AxisLabel: View {
-    let axis: String
-    let color: Color
-    var body: some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 8, height: 8)
-            Text(axis).font(.caption).fontWeight(.medium).foregroundColor(.white)
+            .navigationTitle("Challenge 2")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Start") {
+                        arState.challenge1Active = false
+                        arState.challenge2Active = true
+                        arState.challenge2CaughtCount = 0
+                        arState.throwCommand = .reset
+                        dismiss()
+                    }
+                }
+            }
         }
     }
 }
 
-struct ThrowAxisButton: View {
-    let title: String
-    let color: Color
-    let action: () -> Void
+// MARK: - Onboarding tutorial (step 1…6 → Next…Next → Got it on step 6)
+
+struct OnboardingTutorialView: View {
+    @Binding var isPresented: Bool
+    @State private var currentStep: Int = 1
+
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(color.opacity(0.85))
-                .cornerRadius(8)
+        NavigationStack {
+            Group {
+                switch currentStep {
+                case 1:
+                    OnboardingStepView(
+                        imageName: "standing",
+                        title: "1. Stand up and find an open space.",
+                        subtitle: "Make sure there is enough room around you so you can safely move and catch the ball."
+                    )
+                case 2:
+                    OnboardingStepView(
+                        imageName: "point_ground",
+                        title: "2. Point your iPad to the ground.",
+                        subtitle: "When the green square shows up, the floor has been detected and you are ready."
+                    )
+                case 3:
+                    OnboardingStepView(
+                        imageName: "red",
+                        title: "3. Red frame — holding the ball.",
+                        subtitle: "When the center frame is red, you are holding the ball. Move and release to throw."
+                    )
+                case 4:
+                    OnboardingStepView(
+                        imageName: "gray",
+                        title: "4. Gray frame — ready to catch.",
+                        subtitle: "When the center frame is gray, the ball is in the air. Catch it in the frame to hold again."
+                    )
+                case 5:
+                    OnboardingStepView(
+                        systemImage: "hand.draw",
+                        title: "5. Cast your iPad to the ground to throw the ball.",
+                        subtitle: "Cast your iPad to the ground to throw the ball. The ball will bounce on the ground. Try to use the red frame to catch the ball."
+                    )
+                default:
+                    OnboardingStepView(
+                        titleOnly: "6. You can only catch the ball if",
+                        subtitle: "1. Ball is in the red frame\n2. Ball is <25 cm to the iPad."
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 32)
+            .padding(.vertical, 20)
+            .navigationTitle("How to start")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    if currentStep < 6 {
+                        Button("Next") {
+                            currentStep += 1
+                        }
+                    } else {
+                        Button("Got it") {
+                            isPresented = false
+                        }
+                    }
+                }
+            }
         }
-        .buttonStyle(.plain)
+    }
+}
+
+private struct OnboardingStepView: View {
+    var imageName: String?
+    var systemImage: String?
+    /// 仅文字步骤（如步骤 6）：只显示标题与副标题，不显示图片
+    var titleOnly: String? = nil
+    var title: String = ""
+    let subtitle: String
+
+    private let mainImageMaxHeight: CGFloat = 320
+    private let systemImageHeight: CGFloat = 320
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if titleOnly == nil {
+                if let name = imageName {
+                    Image(name)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxHeight: mainImageMaxHeight)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+                        .cornerRadius(16)
+                } else if let sys = systemImage {
+                    Image(systemName: sys)
+                        .font(.system(size: 100))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: systemImageHeight)
+                }
+            }
+            Text(titleOnly ?? title)
+                .font(.title2.weight(.semibold))
+            Text(subtitle)
+                .font(.body)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
     }
 }
 

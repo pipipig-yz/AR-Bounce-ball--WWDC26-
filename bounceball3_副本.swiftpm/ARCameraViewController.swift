@@ -70,6 +70,15 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
     private static let ballAtRestSpeedThreshold: Float = 0.15
     private static let ballAtRestFramesThreshold: Int = 30
 
+    /// 上次出手时间（秒）；抓取判定要求与上次出手至少间隔此时间，避免一次出手被误判为立刻接住
+    private var lastThrowTime: TimeInterval = 0
+    private static let catchCooldownAfterThrow: TimeInterval = 0.1
+
+    /// Challenge 2：记录每次球脱手时的位置，用于与下一次接住时计算移动距离
+    private var challenge2LastReleasePosition: SIMD3<Float>?
+    private static let challenge2MinMoveDistance: Float = 0.25
+    private static let challenge2TargetCatchCount: Int = 10
+
     override func viewDidLoad() {
         super.viewDidLoad()
         arView.frame = view.bounds
@@ -139,15 +148,9 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
     }
 
     private func setupDistanceLabel() {
+        // Distance label no longer shown on screen; keep a hidden instance to avoid layout crashes.
         distanceLabel = UILabel()
-        distanceLabel.numberOfLines = 0
-        distanceLabel.font = .monospacedSystemFont(ofSize: 14, weight: .medium)
-        distanceLabel.textColor = .white
-        distanceLabel.backgroundColor = UIColor.black.withAlphaComponent(0.5)
-        distanceLabel.layer.cornerRadius = 6
-        distanceLabel.clipsToBounds = true
-        distanceLabel.text = "Floor: —"
-        view.addSubview(distanceLabel)
+        distanceLabel.isHidden = true
     }
 
     private func startSession() {
@@ -231,24 +234,10 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
         }
     }
 
-    /// 显示相机到地板、Ball→Floor、以及 Ball Y / Floor Y（同一世界坐标系，便于核对）。
+    /// Distance debug label no longer used.
     private func updateDistanceLabel(reading: DistanceReading, ballWorldPos: SIMD3<Float>? = nil) {
-        var lines: [String] = []
-        if let d = reading.toFloor { lines.append(String(format: "Floor: %.2f m", d)) }
-        else { lines.append("Floor: —") }
-        let floorPos = reading.floorWorldPosition ?? lastKnownFloorPosition
-        let ballPos = ballWorldPos ?? ballNode?.simdPosition
-        if let bp = ballPos, let fp = floorPos {
-            let ballToFloor = bp.y - fp.y
-            let r = Self.ballRadiusFloat
-            let bounce = ballToFloor < r ? " [BOUNCE]" : ""
-            lines.append(String(format: "Ball→Floor: %.3f m (r=%.2f)%@", ballToFloor, r, bounce))
-            lines.append(String(format: "Ball Y: %.3f  Floor Y: %.3f", bp.y, fp.y))
-        } else {
-            lines.append("Ball→Floor: —")
-            if let fp = floorPos { lines.append(String(format: "Floor Y: %.3f", fp.y)) }
-        }
-        distanceLabel.text = lines.joined(separator: "\n")
+        _ = reading
+        _ = ballWorldPos
     }
 
     // MARK: - 模块 3：在 AR 里放一个球并固定位置（相机前方 1 米）
@@ -355,7 +344,7 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
 
     // MARK: - 处理 Reset / 沿轴投掷
 
-    private func applyThrowCommand(_ command: ThrowCommand, frame: ARFrame) {
+    private func applyThrowCommand(_ command: ThrowCommand, frame: ARFrame, time: TimeInterval) {
         guard let ball = ballNode else { return }
         let cam = frame.camera.transform
         let camPos = SIMD3<Float>(cam.columns.3.x, cam.columns.3.y, cam.columns.3.z)
@@ -373,12 +362,16 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
             ballIsHeld = true
             ballHeldFollowsSpawn = true
             caughtBallOffsetInCameraSpace = nil
-        case .throwXPos:  ballVelocity = SIMD3<Float>(speed, 0, 0); ballIsHeld = false; bounceCountSinceThrow = 0
-        case .throwXNeg:  ballVelocity = SIMD3<Float>(-speed, 0, 0); ballIsHeld = false; bounceCountSinceThrow = 0
-        case .throwYPos:  ballVelocity = SIMD3<Float>(0, speed, 0); ballIsHeld = false; bounceCountSinceThrow = 0
-        case .throwYNeg:  ballVelocity = SIMD3<Float>(0, -speed, 0); ballIsHeld = false; bounceCountSinceThrow = 0
-        case .throwZPos:  ballVelocity = SIMD3<Float>(0, 0, speed); ballIsHeld = false; bounceCountSinceThrow = 0
-        case .throwZNeg:  ballVelocity = SIMD3<Float>(0, 0, -speed); ballIsHeld = false; bounceCountSinceThrow = 0
+        case .throwXPos:  ballVelocity = SIMD3<Float>(speed, 0, 0); ballIsHeld = false; bounceCountSinceThrow = 0; lastThrowTime = time
+        case .throwXNeg:  ballVelocity = SIMD3<Float>(-speed, 0, 0); ballIsHeld = false; bounceCountSinceThrow = 0; lastThrowTime = time
+        case .throwYPos:  ballVelocity = SIMD3<Float>(0, speed, 0); ballIsHeld = false; bounceCountSinceThrow = 0; lastThrowTime = time
+        case .throwYNeg:  ballVelocity = SIMD3<Float>(0, -speed, 0); ballIsHeld = false; bounceCountSinceThrow = 0; lastThrowTime = time
+        case .throwZPos:  ballVelocity = SIMD3<Float>(0, 0, speed); ballIsHeld = false; bounceCountSinceThrow = 0; lastThrowTime = time
+        case .throwZNeg:  ballVelocity = SIMD3<Float>(0, 0, -speed); ballIsHeld = false; bounceCountSinceThrow = 0; lastThrowTime = time
+        }
+        if command != .reset, arState?.challenge2Active == true {
+            // 记录这次脱手时球的世界坐标（球跟随相机前方 spawn）
+            challenge2LastReleasePosition = ball.simdPosition
         }
     }
 
@@ -410,6 +403,17 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                 pos.y = fp.y + r
                 vel.y = max(0, -rest * vel.y)
                 bounceCountSinceThrow += 1
+                // Challenge 2：超过一次落地立即失败
+                if arState?.challenge2Active == true, bounceCountSinceThrow >= 2 {
+                    arState?.challenge2FailMessage = "The ball bounced on the floor more than once."
+                    arState?.challenge2ShowFailAlert = true
+                    arState?.challenge2Active = false
+                    arState?.throwCommand = .reset
+                }
+                // Global lifetime streak：多次弹地会清零当前连击
+                if bounceCountSinceThrow >= 2 {
+                    arState?.lifetimeCatchStreak = 0
+                }
             }
         }
 
@@ -464,7 +468,7 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
             guard let frame = arView.session.currentFrame else { return }
             placeBallIfNeeded(frame: frame)
             if let cmd = arState?.throwCommand {
-                applyThrowCommand(cmd, frame: frame)
+                applyThrowCommand(cmd, frame: frame, time: time)
                 arState?.throwCommand = nil
             }
 
@@ -488,6 +492,13 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                     ballIsHeld = false
                     caughtBallOffsetInCameraSpace = nil
                     bounceCountSinceThrow = 0
+                    lastThrowTime = time
+                    if arState?.challenge2Active == true {
+                        // 记录这次甩出的脱手位置
+                        if let ball = ballNode {
+                            challenge2LastReleasePosition = ball.simdPosition
+                        }
+                    }
                 }
             }
 
@@ -512,36 +523,54 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                 stepBallPhysics(reading: reading, time: time)
                 // Challenge 1：出手时清零反弹计数（在脱手处已统一清零，此处仅做静止检测）
                 let floorPos = reading.floorWorldPosition ?? lastKnownFloorPosition
-                if arState?.challenge1Active == true, let fp = floorPos, let ball = ballNode {
+                if let fp = floorPos, let ball = ballNode {
                     let distToFloor = ball.simdPosition.y - fp.y
                     let speed = simd_length(ballVelocity)
+                    // Global：球如果停在地面上，也清零连击
                     if distToFloor < Self.ballRadiusFloat + 0.02, speed < Self.ballAtRestSpeedThreshold {
-                        ballAtRestFrameCount += 1
-                        if ballAtRestFrameCount >= Self.ballAtRestFramesThreshold {
-                            arState?.challenge1FailMessage = "Ball came to rest on the ground."
-                            arState?.challenge1ShowFailAlert = true
-                            arState?.challenge1Active = false
+                        arState?.lifetimeCatchStreak = 0
+                    }
+                    if arState?.challenge1Active == true {
+                        if distToFloor < Self.ballRadiusFloat + 0.02, speed < Self.ballAtRestSpeedThreshold {
+                            ballAtRestFrameCount += 1
+                            if ballAtRestFrameCount >= Self.ballAtRestFramesThreshold {
+                                arState?.challenge1FailMessage = "Ball came to rest on the ground."
+                                arState?.challenge1ShowFailAlert = true
+                                arState?.challenge1Active = false
+                                arState?.throwCommand = .reset
+                                ballAtRestFrameCount = 0
+                            }
+                        } else {
                             ballAtRestFrameCount = 0
                         }
-                    } else {
-                        ballAtRestFrameCount = 0
-                    }
-                    if bounceCountSinceThrow >= 2 {
-                        arState?.challenge1FailMessage = "Ball bounced more than once."
-                        arState?.challenge1ShowFailAlert = true
-                        arState?.challenge1Active = false
+                        if bounceCountSinceThrow >= 2 {
+                            arState?.challenge1FailMessage = "Ball bounced more than once."
+                            arState?.challenge1ShowFailAlert = true
+                            arState?.challenge1Active = false
+                            arState?.throwCommand = .reset
+                        }
                     }
                 }
-                // 抓取判定：球在设备 0.35m 内且在视野内则固定不动，直到下次加速度 > 1 再脱手
+                // 抓取判定：球在设备 0.35m 内且在视野内则固定不动；与上次出手至少间隔 0.05 秒才判定为接住
                 if let ball = ballNode {
                     let camPos = SIMD3<Float>(frame.camera.transform.columns.3.x, frame.camera.transform.columns.3.y, frame.camera.transform.columns.3.z)
                     let dist = simd_length(ball.simdPosition - camPos)
-                    if dist < Self.ballCatchDistance, isBallInFOV(ballWorldPos: ball.simdPosition, frame: frame) {
+                    let catchCooldownOk = (time - lastThrowTime) >= Self.catchCooldownAfterThrow
+                    if dist < Self.ballCatchDistance, isBallInFOV(ballWorldPos: ball.simdPosition, frame: frame), catchCooldownOk {
+                        // Global lifetime streak：只统计恰好弹一次之后的抓取
+                        if bounceCountSinceThrow == 1 {
+                            let newStreak = (arState?.lifetimeCatchStreak ?? 0) + 1
+                            arState?.lifetimeCatchStreak = newStreak
+                            if newStreak > (arState?.lifetimeCatchRecord ?? 0) {
+                                arState?.lifetimeCatchRecord = newStreak
+                            }
+                        }
                         if arState?.challenge1Active == true {
                             if bounceCountSinceThrow >= 2 {
                                 arState?.challenge1FailMessage = "Ball bounced more than once."
                                 arState?.challenge1ShowFailAlert = true
                                 arState?.challenge1Active = false
+                                arState?.throwCommand = .reset
                             } else {
                                 let newCount = (arState?.challenge1CaughtCount ?? 0) + 1
                                 arState?.challenge1CaughtCount = newCount
@@ -551,6 +580,30 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                                 }
                             }
                             bounceCountSinceThrow = 0
+                        } else if arState?.challenge2Active == true {
+                            // Challenge 2：此时若球还在进行挑战，说明没有在第二次落地就被判失败
+                            // 这里只检查移动距离，并按接住次数计数
+                            if let releasePos = challenge2LastReleasePosition {
+                                let dx = camPos.x - releasePos.x
+                                let dy = camPos.y - releasePos.y
+                                let dz = camPos.z - releasePos.z
+                                let moveDist = sqrt(dx * dx + dy * dy + dz * dz)
+                                if moveDist <= Self.challenge2MinMoveDistance {
+                                    arState?.challenge2FailMessage = String(format: "You moved only %.2f m. You must move more than %.2f m between release and catch.", moveDist, Self.challenge2MinMoveDistance)
+                                    arState?.challenge2ShowFailAlert = true
+                                    arState?.challenge2Active = false
+                                    arState?.throwCommand = .reset
+                                } else {
+                                    let newCount = (arState?.challenge2CaughtCount ?? 0) + 1
+                                    arState?.challenge2CaughtCount = newCount
+                                    if newCount >= Self.challenge2TargetCatchCount {
+                                        arState?.challenge2ShowSuccessAlert = true
+                                        arState?.challenge2Active = false
+                                    }
+                                }
+                            }
+                            bounceCountSinceThrow = 0
+                            challenge2LastReleasePosition = nil
                         }
                         ballIsHeld = true
                         ballHeldFollowsSpawn = false
