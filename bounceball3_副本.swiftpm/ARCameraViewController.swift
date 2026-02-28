@@ -79,6 +79,10 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
     private static let challenge2MinMoveDistance: Float = 0.25
     private static let challenge2TargetCatchCount: Int = 10
 
+    /// 球开始静止在地面上的时间；超过 1 秒则显示 reset 提示
+    private var ballRestingOnGroundStartTime: TimeInterval?
+    private static let ballRestOnGroundHintThreshold: TimeInterval = 1.0
+
     override func viewDidLoad() {
         super.viewDidLoad()
         arView.frame = view.bounds
@@ -362,6 +366,8 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
             ballIsHeld = true
             ballHeldFollowsSpawn = true
             caughtBallOffsetInCameraSpace = nil
+            ballRestingOnGroundStartTime = nil
+            arState?.showResetHint = false
         case .throwXPos:  ballVelocity = SIMD3<Float>(speed, 0, 0); ballIsHeld = false; bounceCountSinceThrow = 0; lastThrowTime = time
         case .throwXNeg:  ballVelocity = SIMD3<Float>(-speed, 0, 0); ballIsHeld = false; bounceCountSinceThrow = 0; lastThrowTime = time
         case .throwYPos:  ballVelocity = SIMD3<Float>(0, speed, 0); ballIsHeld = false; bounceCountSinceThrow = 0; lastThrowTime = time
@@ -529,6 +535,15 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                     // Global：球如果停在地面上，也清零连击
                     if distToFloor < Self.ballRadiusFloat + 0.02, speed < Self.ballAtRestSpeedThreshold {
                         arState?.lifetimeCatchStreak = 0
+                        // 球在地上静止超过 1 秒则显示 reset 提示
+                        if ballRestingOnGroundStartTime == nil {
+                            ballRestingOnGroundStartTime = time
+                        } else if time - (ballRestingOnGroundStartTime ?? 0) >= Self.ballRestOnGroundHintThreshold {
+                            arState?.showResetHint = true
+                        }
+                    } else {
+                        ballRestingOnGroundStartTime = nil
+                        arState?.showResetHint = false
                     }
                     if arState?.challenge1Active == true {
                         if distToFloor < Self.ballRadiusFloat + 0.02, speed < Self.ballAtRestSpeedThreshold {
@@ -608,6 +623,8 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                         ballIsHeld = true
                         ballHeldFollowsSpawn = false
                         ballVelocity = SIMD3<Float>(0, 0, 0)
+                        ballRestingOnGroundStartTime = nil
+                        arState?.showResetHint = false
                         // 记录球在相机局部空间中的偏移，之后每帧用当前姿态变换，球随设备移动
                         let cam = frame.camera.transform
                         let toBall = ball.simdPosition - camPos
@@ -619,6 +636,8 @@ final class ARCameraViewController: UIViewController, ARSessionDelegate, ARSCNVi
                 }
             } else {
                 ballAtRestFrameCount = 0
+                ballRestingOnGroundStartTime = nil
+                arState?.showResetHint = false
             }
             arState?.ballIsHeld = ballIsHeld
             updateCrosshairs(reading: reading)

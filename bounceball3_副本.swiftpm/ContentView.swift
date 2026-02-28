@@ -43,6 +43,9 @@ final class ARControllerState: ObservableObject {
 
     /// 点击 Help 时设为 true，用于再次弹出教程
     @Published var showHelpTutorial: Bool = false
+
+    /// 球在地上停留超过 1 秒时为 true，用于显示 "use reset button to play again."
+    @Published var showResetHint: Bool = false
 }
 
 struct ContentView: View {
@@ -78,6 +81,21 @@ struct AROverlayView: View {
 
     var body: some View {
         ZStack {
+            // 球在地上超过 1 秒时显示 reset 提示（居中）
+            if arState.showResetHint {
+                ZStack {
+                    Color.clear
+                    Text("use reset button to play again.")
+                        .font(.headline)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 14)
+                        .background(Color.black.opacity(0.7))
+                        .cornerRadius(12)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+            }
             // 抓取区域：屏幕中央 50%；抓住时红色，未抓住时灰色
             GeometryReader { geo in
                 Rectangle()
@@ -320,7 +338,7 @@ struct Challenge2IntroView: View {
     }
 }
 
-// MARK: - Onboarding tutorial (step 1…6 → Next…Next → Got it on step 6)
+// MARK: - Onboarding tutorial (step 1…7 → Next…Next → Got it on step 7)
 
 struct OnboardingTutorialView: View {
     @Binding var isPresented: Bool
@@ -332,7 +350,7 @@ struct OnboardingTutorialView: View {
                 switch currentStep {
                 case 1:
                     OnboardingStepView(
-                        imageName: "standing",
+                        imageName: "video_1",
                         title: "1. Stand up and find an open space.",
                         subtitle: "Make sure there is enough room around you so you can safely move and catch the ball."
                     )
@@ -344,26 +362,45 @@ struct OnboardingTutorialView: View {
                     )
                 case 3:
                     OnboardingStepView(
-                        imageName: "red",
-                        title: "3. Red frame — holding the ball.",
-                        subtitle: "When the center frame is red, you are holding the ball. Move and release to throw."
+                        cyclingImageNames: ["video_1", "video_2", "video_3", "video_4", "video_5", "video_6", "video_7", "video_8"],
+                        title: "3. Cast your iPad to the ground to throw the ball.",
+                        subtitle: "Cast your iPad to the ground to throw the ball. The ball will bounce on the ground."
                     )
                 case 4:
                     OnboardingStepView(
-                        imageName: "gray",
-                        title: "4. Gray frame — ready to catch.",
-                        subtitle: "When the center frame is gray, the ball is in the air. Catch it in the frame to hold again."
+                        imageName: "red",
+                        title: "4. Use the red frame to catch the ball.",
+                        subtitle: "When the center frame is red, you are holding the ball. Move and release to throw. Red frame means holding the ball."
                     )
                 case 5:
                     OnboardingStepView(
-                        systemImage: "hand.draw",
-                        title: "5. Cast your iPad to the ground to throw the ball.",
-                        subtitle: "Cast your iPad to the ground to throw the ball. The ball will bounce on the ground. Try to use the red frame to catch the ball."
+                        imageName: "gray",
+                        title: "5. Gray frame — ready to catch.",
+                        subtitle: "When the center frame is gray, the ball is in the air. Catch it in the frame to hold again."
                     )
                 default:
                     OnboardingStepView(
                         titleOnly: "6. You can only catch the ball if",
-                        subtitle: "1. Ball is in the red frame\n2. Ball is <25 cm to the iPad."
+                        subtitle: "",
+                        customSubtitleView: AnyView(
+                            VStack(alignment: .leading, spacing: 16) {
+                                (Text("1. Ball is in the ") + Text("red frame").foregroundColor(.red) + Text(".\n2. Ball is ") + Text("<25 cm").foregroundColor(.red) + Text(" to the iPad."))
+                                    .font(.title2.weight(.semibold))
+                                    .foregroundColor(.primary)
+                                Text("Use reset button to reset the ball.")
+                                    .font(.title2.weight(.semibold))
+                                    .foregroundColor(.primary)
+                                // Reset 按钮示意图（与游戏中样式一致）
+                                Label("Reset", systemImage: "arrow.counterclockwise")
+                                    .font(.headline)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                                    .background(Color.blue.opacity(0.8))
+                                    .foregroundColor(.white)
+                                    .cornerRadius(10)
+                                    .fixedSize()
+                            }
+                        )
                     )
                 }
             }
@@ -392,10 +429,14 @@ struct OnboardingTutorialView: View {
 private struct OnboardingStepView: View {
     var imageName: String?
     var systemImage: String?
+    /// 步骤 3：多张图片每 0.3 秒循环轮播
+    var cyclingImageNames: [String]? = nil
     /// 仅文字步骤（如步骤 6）：只显示标题与副标题，不显示图片
     var titleOnly: String? = nil
     var title: String = ""
-    let subtitle: String
+    var subtitle: String = ""
+    /// 自定义副标题视图（与标题同字号、黑色，可含高亮）
+    var customSubtitleView: AnyView? = nil
 
     private let mainImageMaxHeight: CGFloat = 320
     private let systemImageHeight: CGFloat = 320
@@ -403,7 +444,13 @@ private struct OnboardingStepView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             if titleOnly == nil {
-                if let name = imageName {
+                if let names = cyclingImageNames, !names.isEmpty {
+                    CyclingImageView(imageNames: names, interval: 0.3)
+                        .frame(maxHeight: mainImageMaxHeight)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+                        .cornerRadius(16)
+                } else if let name = imageName {
                     Image(name)
                         .resizable()
                         .scaledToFit()
@@ -421,10 +468,29 @@ private struct OnboardingStepView: View {
             }
             Text(titleOnly ?? title)
                 .font(.title2.weight(.semibold))
-            Text(subtitle)
-                .font(.body)
-                .foregroundStyle(.secondary)
+            if let custom = customSubtitleView {
+                custom
+            } else {
+                Text(subtitle)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+            }
             Spacer(minLength: 0)
+        }
+    }
+}
+
+/// 多张图片按固定间隔循环轮播（用于教程步骤 3）
+private struct CyclingImageView: View {
+    let imageNames: [String]
+    let interval: TimeInterval
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: interval)) { context in
+            let index = Int(context.date.timeIntervalSinceReferenceDate / interval) % imageNames.count
+            Image(imageNames[index])
+                .resizable()
+                .scaledToFit()
         }
     }
 }
