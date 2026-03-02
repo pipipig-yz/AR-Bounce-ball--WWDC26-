@@ -22,6 +22,10 @@
 | <img src="assets/tutorial.png" width="320" alt="How to start - 将 iPad 投向地面掷球" /> | <img src="assets/gameplay.png" width="320" alt="AR 球在红色抓取框内，Challenge 1 进行中" /> |
 | 入门教程第三步：将 iPad 投向地面掷球，球会在地面弹跳。 | 游戏主界面：绿色弹力球、中央红色抓取框与接住次数、挑战按钮。 |
 
+### Demo 演示视频
+
+<video src="demo%20video.mp4" controls width="640" style="max-width:100%;"></video>
+
 ### 技术栈
 
 | 类别 | 技术 |
@@ -73,6 +77,10 @@
 |----------|----------|
 | <img src="assets/tutorial.png" width="320" alt="How to start - cast iPad to the ground to throw" /> | <img src="assets/gameplay.png" width="320" alt="AR ball in red catch frame, Challenge 1 in progress" /> |
 | Onboarding step 3: cast your iPad to the ground to throw; the ball bounces on the floor. | Main game view: green bounce ball, center catch frame, catch count, and challenge buttons. |
+
+### Demo Video
+
+<video src="demo%20video.mp4" controls width="640" style="max-width:100%;"></video>
 
 ### Tech Stack
 
