@@ -24,7 +24,7 @@
 
 ### Demo 演示视频
 
-<video src="demo%20video.mp4" controls width="640" style="max-width:100%;"></video>
+<img src="assets/demo.gif" width="640" alt="AR Bounce Ball 演示" style="max-width:100%;" />
 
 ### 技术栈
 
@@ -80,7 +80,7 @@
 
 ### Demo Video
 
-<video src="demo%20video.mp4" controls width="640" style="max-width:100%;"></video>
+<img src="assets/demo.gif" width="640" alt="AR Bounce Ball demo" style="max-width:100%;" />
 
 ### Tech Stack
 
